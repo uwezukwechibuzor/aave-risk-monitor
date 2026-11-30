@@ -37,6 +37,8 @@ async def main() -> None:
     logger.info("Worker started. Snapshot interval: %ds", settings.snapshot_interval_live)
 
     while True:
+        # The budget caps one snapshot+signals pass, not the process lifetime.
+        rpc.reset_budget()
         try:
             await snapshot_users(db_pool, rpc, asset_addresses)
             await run_all_signals(db_pool, rpc)

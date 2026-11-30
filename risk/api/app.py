@@ -81,7 +81,7 @@ def _fmt(v: Any) -> float:
 async def _warm_cache() -> None:
     """Pre-warm the slowest cache keys so the first user request is never cold."""
     import httpx
-    base = "http://127.0.0.1:8000"
+    base = f"http://127.0.0.1:{settings.api_port}"
     for path in [
         "/overview/stats",
         "/overview/activity",
@@ -101,6 +101,14 @@ async def _warm_cache() -> None:
             pass  # best-effort; server may not be fully bound yet
 
 
+async def _reset_rpc_budget_hourly(rpc: EthRPC) -> None:
+    """The API's RPC client lives as long as the process, so give it a fresh
+    budget every hour (``max_calls`` per hour) instead of a lifetime cap."""
+    while True:
+        await asyncio.sleep(3600)
+        rpc.reset_budget()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await init_pool(settings.database_url)
@@ -112,7 +120,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("API startup complete.")
     # Pre-warm caches in the background so first user request is instant
     asyncio.create_task(_warm_cache())
+    budget_task = asyncio.create_task(_reset_rpc_budget_hourly(app.state.rpc))
     yield
+    budget_task.cancel()
     await close_pool()
     await app.state.rpc.close()
 
@@ -142,15 +152,18 @@ async def dashboard() -> HTMLResponse:
 async def health() -> HealthResponse:
     db_ok = False
     lag: int | None = None
+    last_checked: datetime | None = None
     try:
         pool = get_pool()
         async with pool.acquire() as conn:
             await conn.execute("SELECT 1")
             row = await conn.fetchrow(
-                "SELECT lag_blocks FROM indexer_health ORDER BY last_checked DESC LIMIT 1"
+                "SELECT lag_blocks, last_checked FROM indexer_health"
+                " ORDER BY last_checked DESC LIMIT 1"
             )
             if row:
                 lag = row["lag_blocks"]
+                last_checked = row["last_checked"]
         db_ok = True
     except Exception as e:
         logger.warning("Health DB check failed: %s", e)
@@ -163,13 +176,28 @@ async def health() -> HealthResponse:
     except Exception as e:
         logger.warning("Health RPC check failed: %s", e)
 
+    now = datetime.now(tz=UTC)
+    # lag_blocks is only written while the indexer makes progress, so a stalled
+    # indexer leaves a stale row showing lag 0. Judge liveness by its age.
+    indexer_stale = _indexer_is_stale(last_checked, now, settings.indexer_stale_after_s)
+
+    # Status stays HTTP 200 either way: the container healthcheck uses
+    # `curl -f`, and restarting the API wouldn't fix a stalled indexer.
     return HealthResponse(
-        status="ok" if (db_ok and rpc_ok) else "degraded",
+        status="ok" if (db_ok and rpc_ok and not indexer_stale) else "degraded",
         database="ok" if db_ok else "error",
         indexer_lag_blocks=lag,
+        indexer_last_checked=last_checked,
+        indexer_stale=indexer_stale,
         rpc_ok=rpc_ok,
-        timestamp=datetime.now(tz=UTC),
+        timestamp=now,
     )
+
+
+def _indexer_is_stale(last_checked: datetime | None, now: datetime, max_age_s: int) -> bool:
+    if last_checked is None:
+        return True
+    return (now - last_checked).total_seconds() > max_age_s
 
 
 @app.get("/metrics", response_class=PlainTextResponse)

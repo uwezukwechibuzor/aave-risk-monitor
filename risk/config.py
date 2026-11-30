@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     snapshot_interval_history: int = Field(default=86400, ge=3600)
     max_rpc_calls_per_run: int = Field(default=50000, ge=100)
     confirmations: int = Field(default=12, ge=1)
+    indexer_stale_after_s: int = Field(
+        default=300,
+        ge=30,
+        description="/health reports degraded when the indexer hasn't updated for this long",
+    )
 
     # Alerts
     telegram_bot_token: str = Field(default="")
