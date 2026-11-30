@@ -13,6 +13,8 @@ class HealthResponse(BaseModel):
     status: str
     database: str
     indexer_lag_blocks: int | None
+    indexer_last_checked: datetime | None = None
+    indexer_stale: bool = False
     rpc_ok: bool
     timestamp: datetime
 

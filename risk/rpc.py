@@ -66,6 +66,16 @@ class EthRPC:
     def call_count(self) -> int:
         return self._call_count
 
+    def reset_budget(self) -> None:
+        """Start a fresh budget window.
+
+        ``max_calls`` caps a single run. Long-running services (live indexer,
+        worker, API) reuse one client forever, so they must call this at the
+        start of each pass; otherwise the lifetime count eventually crosses the
+        cap and every later call fails without touching the network.
+        """
+        self._call_count = 0
+
     def _check_budget(self, increment: int = 1) -> None:
         self._call_count += increment
         if self._call_count > self._max_calls:

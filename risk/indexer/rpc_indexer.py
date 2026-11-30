@@ -118,6 +118,8 @@ async def run_live(
     filter_cfg = _build_filter_config(settings, assets_config)
 
     while True:
+        # The budget caps one pass (one chunk), not the process lifetime.
+        rpc.reset_budget()
         try:
             head = await rpc.eth_block_number()
             finalized_block = head - settings.confirmations
